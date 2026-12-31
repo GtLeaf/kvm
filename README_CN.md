@@ -17,31 +17,30 @@ Luckfox PicoKVM 是一款轻量级 IP KVM 运维工具，支持通过网络远�
 
 在 Mac 上运行开发版网页，用 Android 手机操作真实的 PicoKVM。保存前端代码后，Vite 会自动更新手机上的页面。整个过程无需替换设备程序或重启 KVM。
 
-### 首次准备
+### 一键启动
 
-1. 让 Mac、手机和 PicoKVM 接入同一个 Tailscale 网络。在 Tailscale 客户端查看各自的 IPv4 地址。
-2. 确认 Mac 和手机都能打开 KVM 原厂网页，手机能看到视频。保留原厂地址，关闭原厂控制页，避免两个会话争用控制权。
-3. 在 Mac 上准备 Git 和 Node.js 22。项目指定的版本是 `22.15.0`。已安装 nvm 可运行 `nvm install 22.15.0`。使用 Homebrew 可运行 `brew install node@22`，并在当前终端执行 `export PATH="$(brew --prefix node@22)/bin:$PATH"`。
+1. 让 Mac、Android 手机和 PicoKVM 连接同一个 Tailscale 网络。记下 **KVM 的 IPv4 地址**。确认 Mac 和手机均能访问原厂网页，手机能看到视频，再关闭原厂控制页。
+2. 在 Mac 上准备 Node.js 22 和 npm。使用 Homebrew 可运行 `brew install node@22`，使用 nvm 可运行 `nvm install 22.15.0`。
+3. [下载并解压本分支](https://github.com/GtLeaf/kvm/archive/refs/heads/feature/mobile-touch.zip)，或用 Git 运行 `git clone --branch feature/mobile-touch https://github.com/GtLeaf/kvm.git`。已有该分支的用户在仓库根目录运行 `git pull --ff-only` 即可。
+4. 在 Finder 中双击仓库根目录的 [Start-KVM.command](./Start-KVM.command)，输入 KVM 的 IP（如 `100.64.0.1`）并回车。脚本会自动读取 Mac 的 Tailscale IPv4，首次启动会联网运行 `npm ci` 安装前端依赖。
+5. 保持终端打开。用手机扫描终端中的二维码，或在 Chrome 输入显示的地址，使用 KVM 账号登录。先在空白桌面试试点按、长按右键和拖动框选。结束时松开按键并关闭调试页，在 Mac 终端按 Ctrl+C。
 
-在 Mac 终端下载代码并安装依赖。已有此分支的本地副本时，直接进入仓库的 `ui` 目录执行 `npm ci`。
+脚本适用于通过 HTTP 访问的 KVM。使用非默认端口时可填 `100.64.0.1:8080`，无需填写协议、路径或密码。也可以从仓库根目录直接传入地址。
 
 ```bash
-git clone --branch feature/mobile-touch https://github.com/GtLeaf/kvm.git
-cd kvm/ui
-npm ci
+./Start-KVM.command 100.64.0.1
 ```
 
-### 启动开发版
+脚本只监听 Mac 的 Tailscale 地址。若读取失败，请检查 Tailscale 是否已连接，并确认系统已安装 Tailscale.app 或可运行 `tailscale ip -4`。若 TCP 5173 端口被占用，请先停止之前启动的调试服务。开发页能操作真实设备，请用 Tailscale 访问规则将该端口限制给自己的调试设备，避免向公网开放。
 
-在 `ui` 目录执行下面的命令。示例假设原厂网页使用 HTTP，请把 `100.64.0.1` 换成 **KVM 的 Tailscale IP**，把 `100.64.0.2` 换成 **Mac 的 Tailscale IP**。如果原厂网页使用非默认端口，在 KVM 地址后加上端口号。
+### 手动启动（可选）
+
+在 `ui` 目录执行以下命令。把 `100.64.0.1` 换成 **KVM 的 Tailscale IP**，`100.64.0.2` 换成 **Mac 的 Tailscale IP**。手机浏览器打开 `http://100.64.0.2:5173/`（使用 Mac 的地址）。
 
 ```bash
+npm ci
 KVM_PROXY_URL=ws://100.64.0.1 npx vite --mode=device --host 100.64.0.2 --port 5173 --strictPort
 ```
-
-保持终端运行，在手机 Chrome 打开 `http://100.64.0.2:5173/`（使用 **Mac** 的地址），用 KVM 账号登录。先在空白桌面测试点按、长按右键和拖动框选。结束时先松开按键，关闭调试页，再在 Mac 终端按 Ctrl+C。下次只需在 `ui` 目录重新启动开发版。
-
-开发服务器会转发真实的设备操作。请用 Tailscale 访问规则将 Mac 的 TCP 5173 端口限制给自己的调试设备，不要向公网开放。
 
 ### 用 Mac 查看手机 Chrome 的调试信息（可选）
 

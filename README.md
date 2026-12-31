@@ -17,31 +17,30 @@ Luckfox PicoKVM is a lightweight IP KVM operation and maintenance tool. It allow
 
 Run the development UI on your Mac and control a real PicoKVM from Android Chrome. Vite updates the page when you save frontend changes. You can leave the device software running throughout.
 
-### First-time setup
+### Launch from Finder
 
-1. Connect the Mac, phone and PicoKVM to the same Tailscale network. Find their IPv4 addresses in Tailscale.
-2. Open the original KVM page from both the Mac and phone. Confirm video works on the phone. Bookmark the original address and close the control session to avoid competing for control.
-3. Install Git and Node.js 22 on the Mac. The project specifies Node.js `22.15.0`. With nvm, run `nvm install 22.15.0`. With Homebrew, run `brew install node@22`, then `export PATH="$(brew --prefix node@22)/bin:$PATH"` in your terminal.
+1. Connect your Mac, Android phone and PicoKVM to the same Tailscale network. Note the **KVM’s IPv4 address**. Check that both clients can open the original KVM page and the phone can display video, then close the original control session.
+2. Install Node.js 22 and npm on the Mac. With Homebrew, run `brew install node@22`. With nvm, run `nvm install 22.15.0`.
+3. [Download and extract this branch](https://github.com/GtLeaf/kvm/archive/refs/heads/feature/mobile-touch.zip) or run `git clone --branch feature/mobile-touch https://github.com/GtLeaf/kvm.git`. If you already have this branch checked out, run `git pull --ff-only` in the repository root.
+4. In Finder, double-click [Start-KVM.command](./Start-KVM.command) in the repository root. Enter the KVM IP, such as `100.64.0.1`, and press Return. The launcher detects the Mac’s Tailscale IPv4 address and runs `npm ci` on first use, which requires internet access.
+5. Leave Terminal open. Scan the QR code with your phone or enter the displayed URL in Chrome. Sign in with your KVM account. Try tapping, long-pressing for a right click and dragging to select on an empty desktop. When done, release held buttons, close the tab and press Ctrl+C on the Mac.
 
-Run these commands on the Mac. If you already have this branch checked out, run `npm ci` in the repository’s `ui` directory.
+The launcher expects a KVM served over HTTP. For a custom port, enter `100.64.0.1:8080`. Omit the scheme, path and credentials. You can also pass the address from the repository root.
 
 ```bash
-git clone --branch feature/mobile-touch https://github.com/GtLeaf/kvm.git
-cd kvm/ui
-npm ci
+./Start-KVM.command 100.64.0.1
 ```
 
-### Start the development server
+The server binds only to the Mac’s Tailscale address. If detection fails, check that Tailscale is connected and that Tailscale.app is installed or `tailscale ip -4` works. If TCP port 5173 is busy, stop the previous development server. The page controls a real device. Limit access to that port to your test devices with Tailscale access rules and keep it off the public internet.
 
-Run this command from `ui`. The example assumes the original KVM page uses HTTP. Replace `100.64.0.1` with the **KVM’s Tailscale IP** and `100.64.0.2` with the **Mac’s Tailscale IP**. Include the port in the KVM address if it uses a non-default port.
+### Manual startup (optional)
+
+Run these commands in `ui`. Replace `100.64.0.1` with the **KVM’s Tailscale IP** and `100.64.0.2` with the **Mac’s Tailscale IP**. Open `http://100.64.0.2:5173/` on the phone using the Mac’s address.
 
 ```bash
+npm ci
 KVM_PROXY_URL=ws://100.64.0.1 npx vite --mode=device --host 100.64.0.2 --port 5173 --strictPort
 ```
-
-Keep the terminal open. In Android Chrome, open `http://100.64.0.2:5173/` using the **Mac’s** address and sign in with your KVM account. Try tapping, long-pressing for a right click and dragging to select on an empty desktop. When finished, release any held buttons, close the tab and press Ctrl+C on the Mac. For later sessions, just run the server command from `ui`.
-
-The development server forwards commands to the real device. Use Tailscale access rules to restrict TCP port 5173 on the Mac to your test devices. Keep the port off the public internet.
 
 ### Inspect Android Chrome from the Mac (optional)
 
