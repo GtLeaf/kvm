@@ -33,6 +33,7 @@ import PowerControl from "@/layout/components_side/Power";
 import MouseSide from "@/layout/components_side/Mouse/MouseSide";
 import EnhancedDrawer from "@components/Sidebar/SidebarDrawer";
 import SettingsVideoSide from "@/layout/components_side/Video/SettingsVideoSide";
+import { DragLockButton } from "./DragLockButton";
 import VirtualMouseOverlay from "@/layout/core/desktop/VirtualMouseOverlay";
 import ConnectionStatsSidebar from "@components/ConnectionStats";
 import { useTheme } from "@/layout/contexts/ThemeContext";
@@ -68,9 +69,9 @@ export default function MobileDesktop({ isFullscreen }: { isFullscreen?: number 
   // Two-finger scroll ends up in the same wheel report the physical wheel uses.
   // That report lives in useMouseEvents, which needs this hook's result first, so
   // the two are joined through a ref instead of each depending on the other.
-  const touchScrollRef = useRef<(wheelY: number, wheelX: number) => void>(() => {});
+  const touchScrollRef = useRef<((wheelY: number, wheelX: number) => void) | null>(null);
   const handleTouchScroll = useCallback((wheelY: number, wheelX: number) => {
-    touchScrollRef.current(wheelY, wheelX);
+    touchScrollRef.current?.(wheelY, wheelX);
   }, []);
   const mouseMode = useSettingsStore(state => state.mouseMode);
   const touchZoom = useTouchZoom(
@@ -310,10 +311,17 @@ export default function MobileDesktop({ isFullscreen }: { isFullscreen?: number 
                     )}
                   </div>
                   <div className="pointer-events-none absolute inset-0">
+                    {mouseEvents.dragLock && <DragLockButton lock={mouseEvents.dragLock} />}
+                    {mouseMode === "touch-screen" && !mouseEvents.rpcHidReady && (
+                      <div role="status" className="absolute bottom-3 left-1/2 z-40 w-max max-w-[90%] -translate-x-1/2 rounded-lg bg-slate-900/85 px-3 py-2 text-xs text-white">
+                        {$at("Touch Screen needs a WebRTC HID connection. Try Absolute Mouse.")}
+                      </div>
+                    )}
                     <VirtualMouseOverlay
                       isDark={isDark}
                       toolsHidden={mobileToolsHidden}
-                        disabled={isReinitializingGadget || changingUsbConfig}
+                      disabled={isReinitializingGadget || changingUsbConfig}
+                      nativeTouch={mouseMode === "touch-screen"}
                       isTouchGestureEnabled={isTouchGestureEnabled}
                       onToggleTouchGesture={() => setIsTouchGestureEnabled(!isTouchGestureEnabled)}
                       onResetView={() => touchZoom.resetTransform()}

@@ -7,6 +7,8 @@
     "node": "22.15.0"
   },
   "scripts": {
+    "test:touch": "node --test tests/mobile-touch.test.mjs",
+    "test:proxy": "node --test tests/proxy.test.mjs",
     "dev": "dev_device.bat 192.168.0.105",
     "dev:ssl": "USE_SSL=true ./dev_device.sh",
     "dev:cloud": "vite dev --mode=cloud-development",
@@ -88,6 +90,7 @@
     "eslint-plugin-react-refresh": "^0.4.20",
     "globals": "^16.1.0",
     "i18n-auto-extractor": "^1.2.3",
+    "playwright-core": "1.56.1",
     "postcss": "^8.5.3",
     "prettier": "^3.5.3",
     "prettier-plugin-tailwindcss": "^0.6.11",

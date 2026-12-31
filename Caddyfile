@@ -1,0 +1,37 @@
+{
+	admin off
+	persist_config off
+}
+
+# Run from the directory containing static/. Only the local browser can
+# connect. KVM_UPSTREAM is a trusted, operator-supplied origin without a path.
+http://127.0.0.1:8787 {
+	bind 127.0.0.1
+	root * ./static
+	header X-Frame-Options DENY
+	header Referrer-Policy no-referrer
+
+	@foreign {
+		header Origin *
+		not header Origin http://127.0.0.1:8787
+	}
+	@external header Sec-Fetch-Site cross-site
+	@spa path / /login-local /mode /mode/password /other-session
+	route {
+		respond @foreign 403
+		respond @external 403
+		handle_path /static/* {
+			file_server
+		}
+		handle @spa {
+			header Cache-Control no-store
+			rewrite * /index.html
+			file_server
+		}
+		handle {
+			reverse_proxy {$KVM_UPSTREAM} {
+				header_up Host {upstream_hostport}
+			}
+		}
+	}
+}

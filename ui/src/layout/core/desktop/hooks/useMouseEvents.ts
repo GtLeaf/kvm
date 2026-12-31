@@ -5,10 +5,13 @@ import { MAX_TOUCH_CONTACTS, PEN_FLAGS } from "@/hooks/hidRpc";
 import { usesAbsolutePosition } from "@/hooks/mouseMode";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
 import { useHidRpc } from "@/hooks/useHidRpc";
-import { useMouseStore, useSettingsStore, useVideoStore, useHidStore } from "@/hooks/stores";
+import { useMouseStore, useSettingsStore, useVideoStore, useHidStore, useRTCStore, useUiStore } from "@/hooks/stores";
+import { suppressKeyboardTap } from "@/utils/keyboardTapGuard";
 import { BUTTON_LEFT, BUTTON_RIGHT } from "@/utils/touchGesture";
 
 import { usePointerLock } from "./usePointerLock";
+import type { useTouchZoom } from "./useTouchZoom";
+import { useDragLock } from "./useDragLock";
 import { useTouchGestures } from "./useTouchGestures";
 
 // Pen pressure while the tip switch is down. The pen collection cannot measure
@@ -33,13 +36,7 @@ const TOUCH_HEARTBEAT_GRACE_MS = 1000;
 export const useMouseEvents = (
   videoElm: React.RefObject<HTMLVideoElement>,
   pointerLock: ReturnType<typeof usePointerLock>,
-  touchZoom?: {
-    mobileScale: number;
-    mobileTx: number;
-    mobileTy: number;
-    activeTouchPointers: React.MutableRefObject<Map<number, { x: number; y: number }>>;
-    lastPanPoint: React.MutableRefObject<{ x: number; y: number } | null>;
-  },
+  touchZoom?: ReturnType<typeof useTouchZoom>,
   disableTouchClick?: boolean,
   externalButtons = 0
 ) => {
@@ -80,10 +77,6 @@ export const useMouseEvents = (
   // A lifted contact stays in the map just long enough to carry its release.
   const touchReleaseTimersRef = useRef<Map<number, number>>(new Map());
   const lastTouchChangeRef = useRef(0);
-
-  // One release report per two-finger gesture. Cleared once the pointers drop
-  // below two, so the next gesture releases again.
-  const multiTouchReleaseSentRef = useRef(false);
 
   const calcDelta = (pos: number) => {
     const sensitivity = settings.mouseSensitivity || 1.0;
@@ -216,6 +209,8 @@ export const useMouseEvents = (
     activeTouchesRef.current.clear();
   }, []);
 
+  useEffect(() => clearTouchContacts, [clearTouchContacts]);
+
   // Re-send the touch state for a moment after every change. The report channel
   // drops the oldest entry when it backs up and the gadget can refuse a write, and
   // a lost report is a finger the host never sees lift.
@@ -296,7 +291,7 @@ export const useMouseEvents = (
   // Convert a pointer position inside the video element to HID absolute
   // coordinates, compensating for the letterboxing of a mismatched aspect ratio.
   const mapToHidCoords = useCallback(
-    (clientX: number, clientY: number) => {
+    (clientX: number, clientY: number, insideOnly = false) => {
       const videoElmRefValue = videoElm.current;
       if (!videoElmRefValue) return null;
       if (!videoWidth || !videoHeight) return null;
@@ -326,6 +321,10 @@ export const useMouseEvents = (
       const localX = clientX - rect.left;
       const localY = clientY - rect.top;
 
+      // Ignore new contacts in the letterbox. An existing drag may still
+      // finish there, in which case it must release at the nearest edge.
+      if (insideOnly && (localX < offsetX || localX > offsetX + effectiveWidth ||
+        localY < offsetY || localY > offsetY + effectiveHeight)) return null;
       const clampedX = Math.min(Math.max(offsetX, localX), offsetX + effectiveWidth);
       const clampedY = Math.min(Math.max(offsetY, localY), offsetY + effectiveHeight);
 
@@ -351,37 +350,29 @@ export const useMouseEvents = (
 
   const touchGestures = useTouchGestures({ emit: emitTouchPoint, tapToClick: !disableTouchClick });
 
-  // The first finger reports its press before the second one lands, and the
-  // gesture that follows produces no release of its own. Touch screen mode is
-  // excluded: there two fingers are two fingers on the host.
-  const releaseForMultiTouchGesture = useCallback(() => {
-    if (settings.mouseMode === "touch-screen") return;
-    if (multiTouchReleaseSentRef.current) return;
-    multiTouchReleaseSentRef.current = true;
-    if (settings.mouseMode === "relative") {
-      sendRelMouseMovement(0, 0, 0);
-      return;
-    }
-    dispatchAbsMovement(lastPointerRef.current.x, lastPointerRef.current.y, externalButtons);
-  }, [settings.mouseMode, sendRelMouseMovement, dispatchAbsMovement, externalButtons]);
+  const toolsAvailable = useUiStore(s => !s.mobileToolsHidden && !s.isOcrMode);
+  const connected = useRTCStore(s => s.peerConnectionState === "connected");
+  const canLock = settings.mouseMode === "absolute" && toolsAvailable && connected &&
+    rpcHidReady && !settings.forceHttp && !isReinitializingGadget && mouseEnabled;
+  const dragLock = useDragLock(canLock, mapToHidCoords, sendAbsMovement);
+
+  const onMultiTouchStart = touchZoom?.onMultiTouchStart;
+  useEffect(() => {
+    if (!onMultiTouchStart) return;
+    onMultiTouchStart.current = () => {
+      touchGestures.reset();
+      dragLock.release();
+      if (settings.mouseMode === "relative") {
+        pendingRelMouseRef.current = null;
+        sendRelMouseMovement(0, 0, 0);
+      }
+    };
+    return () => { onMultiTouchStart.current = null; };
+  }, [onMultiTouchStart, touchGestures.reset, dragLock.release, settings.mouseMode, sendRelMouseMovement]);
 
   const relMouseMoveHandler = useCallback(
     (e: MouseEvent) => {
-      const pt = (e as unknown as PointerEvent).pointerType as unknown as string;
-      const eventType = (e as unknown as PointerEvent).type;
-      if (pt === "touch") {
-        if (touchZoom) {
-            const touchCount = touchZoom.activeTouchPointers.current.size;
-            if (touchCount < 2) {
-              multiTouchReleaseSentRef.current = false;
-            } else {
-              releaseForMultiTouchGesture();
-              return;
-            }
-            if (touchZoom.mobileScale > 1 && touchZoom.lastPanPoint.current) return;
-        }
-      }
-      
+      const eventType = e.type;
       if(isMobile){
         e.preventDefault();
       }
@@ -396,7 +387,7 @@ export const useMouseEvents = (
 
       sendRelMouseMovement(e.movementX, e.movementY, buttons);
     },
-    [pointerLock.isPointerLockActive, pointerLock.isPointerLockPossible, queueRelMouseMovement, sendRelMouseMovement, settings.mouseMode, touchZoom, releaseForMultiTouchGesture],
+    [pointerLock.isPointerLockActive, pointerLock.isPointerLockPossible, queueRelMouseMovement, sendRelMouseMovement, settings.mouseMode],
   );
 
   // Absolute, pen and a single-finger drag: one handler for all absolute-position
@@ -406,21 +397,6 @@ export const useMouseEvents = (
       const pt = (e as unknown as PointerEvent).pointerType as unknown as string;
       const pointerEvent = e as unknown as PointerEvent;
       const eventType = pointerEvent.type;
-      if (pt === "touch" && settings.mouseMode !== "touch-screen") {
-        if (touchZoom) {
-          const touchCount = touchZoom.activeTouchPointers.current.size;
-          if (touchCount < 2) {
-            multiTouchReleaseSentRef.current = false;
-          } else {
-            // The press went out with the first finger; hand the release over
-            // before the gesture takes the pointers away.
-            releaseForMultiTouchGesture();
-            touchGestures.reset();
-            return;
-          }
-        }
-      }
-
       if(isMobile){
         e.preventDefault();
       }
@@ -428,10 +404,15 @@ export const useMouseEvents = (
       if (!usesAbsolutePosition(settings.mouseMode)) return;
 
       if (pt === "touch" && settings.mouseMode !== "touch-screen") {
+        if (dragLock.handle(pointerEvent)) {
+          suppressKeyboardTap();
+          return;
+        }
         // Single-finger touch is arbitrated in useTouchGestures: dead zone,
         // smoothing, long press and double tap all live there.
-        if (eventType === "pointerdown") touchGestures.handleDown(pointerEvent);
-        else if (eventType === "pointermove") touchGestures.handleMove(pointerEvent);
+        if (eventType === "pointerdown") {
+          if (mapToHidCoords(e.clientX, e.clientY, true)) touchGestures.handleDown(pointerEvent);
+        } else if (eventType === "pointermove") touchGestures.handleMove(pointerEvent);
         else touchGestures.handleUp(pointerEvent);
         return;
       }
@@ -448,7 +429,7 @@ export const useMouseEvents = (
 
       dispatchAbsMovement(coords.x, coords.y, buttons);
     },
-    [settings.mouseMode, mapToHidCoords, queueAbsMouseMovement, dispatchAbsMovement, touchZoom, touchGestures, externalButtons, videoElm, releaseForMultiTouchGesture],
+    [settings.mouseMode, mapToHidCoords, queueAbsMouseMovement, dispatchAbsMovement, touchGestures, dragLock, externalButtons],
   );
 
   // Touch screen mode: every pointer on the video becomes a finger of its own, so
@@ -479,7 +460,7 @@ export const useMouseEvents = (
           clearTouchContacts();
         }
 
-        const coords = mapToHidCoords(e.clientX, e.clientY);
+        const coords = mapToHidCoords(e.clientX, e.clientY, true);
         if (!coords) return;
 
         // Capture the pointer so move/up keep arriving even when the finger
@@ -626,6 +607,11 @@ export const useMouseEvents = (
   // Release whatever the current mode has pressed, so switching modes, losing the
   // window or leaving the page cannot leave a stuck tip, finger or button.
   const resetMousePosition = useCallback(() => {
+    touchGestures.reset();
+    if (dragLock.state !== "off") {
+      dragLock.release();
+      return;
+    }
     if (settings.mouseMode === "touch-screen") {
       // Always send the empty report: the host may still hold a contact we no
       // longer track, and one idle report costs nothing next to a stuck finger.
@@ -653,6 +639,9 @@ export const useMouseEvents = (
     clearTouchContacts,
     sendTouchContacts,
     sendAbsMovement,
+    touchGestures.reset,
+    dragLock.state,
+    dragLock.release,
   ]);
 
   // Mode changes must release in the mode being left, while its report type is
@@ -663,6 +652,7 @@ export const useMouseEvents = (
     if (previousMode === settings.mouseMode) return;
 
     previousMouseModeRef.current = settings.mouseMode;
+    touchGestures.reset();
 
     if (isReinitializingGadget || !rpcHidReady) return;
 
@@ -679,7 +669,7 @@ export const useMouseEvents = (
         reportAbsMouseEvent(position.x, position.y, 0);
         break;
     }
-  }, [settings.mouseMode, isReinitializingGadget, rpcHidReady, reportTouchEvent, reportPenEvent, reportAbsMouseEvent, clearTouchContacts]);
+  }, [settings.mouseMode, isReinitializingGadget, rpcHidReady, reportTouchEvent, reportPenEvent, reportAbsMouseEvent, clearTouchContacts, touchGestures.reset]);
 
   const isRelativeMouseMode = (settings.mouseMode === "relative");
   const isTouchScreenMode = (settings.mouseMode === "touch-screen");
@@ -729,6 +719,7 @@ export const useMouseEvents = (
       );
     } else {
       window.addEventListener("blur", resetMousePosition, { signal });
+      window.addEventListener("pagehide", resetMousePosition, { signal });
       document.addEventListener("visibilitychange", resetMousePosition, { signal });
     }
 
@@ -750,8 +741,6 @@ export const useMouseEvents = (
       }
       pendingRelMouseRef.current = null;
       pendingAbsMouseRef.current = null;
-      touchReleaseTimersRef.current.forEach(timer => window.clearTimeout(timer));
-      touchReleaseTimersRef.current.clear();
       abortController.abort();
     };
   }, [
@@ -766,6 +755,14 @@ export const useMouseEvents = (
 
   return {
     setupMouseEvents,
+    dragLock: canLock ? {
+      ...dragLock,
+      toggle: () => {
+        touchGestures.reset();
+        dragLock.toggle();
+      },
+    } : undefined,
+    rpcHidReady,
     sendVirtualRelativeMovement,
     sendAbsMouseMovement,
     sendWheelReport,

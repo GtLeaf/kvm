@@ -30,6 +30,7 @@ interface VirtualMouseOverlayProps {
   isDark: boolean;
   toolsHidden: boolean;
   disabled: boolean;
+  nativeTouch: boolean;
   isTouchGestureEnabled: boolean;
   onToggleTouchGesture: () => void;
   onResetView: () => void;
@@ -205,6 +206,7 @@ export default function VirtualMouseOverlay({
   isDark,
   toolsHidden,
   disabled,
+  nativeTouch,
   isTouchGestureEnabled,
   onToggleTouchGesture,
   onResetView,
@@ -743,14 +745,16 @@ export default function VirtualMouseOverlay({
           toolsHidden && "pointer-events-none translate-x-4 opacity-0",
         )}
       >
-        <ToolButton
-          active={isTouchGestureEnabled}
-          isDark={isDark}
-          label={$at("Zoom")}
-          onClick={onToggleTouchGesture}
-        >
-          <LuZoomIn className="h-[18px] w-[18px]" />
-        </ToolButton>
+        {!nativeTouch && (
+          <ToolButton
+            active={isTouchGestureEnabled}
+            isDark={isDark}
+            label={$at("Zoom")}
+            onClick={onToggleTouchGesture}
+          >
+            <LuZoomIn className="h-[18px] w-[18px]" />
+          </ToolButton>
+        )}
         <ToolButton active={false} isDark={isDark} label={$at("Reset view")} onClick={onResetView}>
           <LuRotateCcw className="h-[18px] w-[18px]" />
         </ToolButton>

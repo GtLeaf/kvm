@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { useSettingsStore } from "@/hooks/stores";
 import { accumulateScroll, clampWheelNotches } from "@/utils/touchScroll";
 
 export type TouchScrollHandler = (wheelY: number, wheelX: number) => void;
@@ -36,42 +37,37 @@ const readViewState = (): ViewState => {
   }
 };
 
-/**
- * Two-finger view manipulation for the mobile video surface.
- *
- * The Gesture Toggle decides which of two mutually exclusive behaviours two
- * fingers have: while it is on they pinch and pan the View Scale, while it is off
- * (Zoom Lock) they scroll the controlled host instead. See ADR-0001.
- *
- * Both are local view behaviour, so they are available in every mouse mode.
- */
+// Single touches always belong to the remote pointer. Two fingers control
+// the viewport or the wheel, except on a native multi-contact HID surface.
 export const useTouchZoom = (
   containerRef: React.RefObject<HTMLDivElement>,
   gestureEnabled = true,
   onTouchScroll?: TouchScrollHandler,
 ) => {
+  const nativeTouch = useSettingsStore(state => state.mouseMode === "touch-screen");
   const localZoom = gestureEnabled;
   const localScroll = !gestureEnabled;
   const [restoredView] = useState(readViewState);
   const [mobileScale, setMobileScale] = useState(restoredView.scale);
   const [mobileTx, setMobileTx] = useState(restoredView.tx);
   const [mobileTy, setMobileTy] = useState(restoredView.ty);
-  // The listeners read the scale through a ref: depending on the state directly
-  // would re-bind them on every pinch sample.
-  const mobileScaleRef = useRef(mobileScale);
-  useEffect(() => {
-    mobileScaleRef.current = mobileScale;
-  }, [mobileScale]);
-  const activeTouchPointers = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const initialPinchDistance = useRef<number | null>(null);
-  const initialPinchScale = useRef<number>(1);
-  const lastPanPoint = useRef<{ x: number; y: number } | null>(null);
-  const lastTapAt = useRef<number>(0);
+  const activeTouchPointers = useRef(new Map<number, { x: number; y: number }>());
+  // Keep ownership until *all* fingers lift. Otherwise the last finger of a
+  // pinch can turn into a new drag, especially when it ends outside the video.
+  const multiTouchActive = useRef(false);
+  const onMultiTouchStart = useRef<(() => void) | null>(null);
+  const pinch = useRef<{
+    distance: number;
+    scale: number;
+    centerX: number;
+    centerY: number;
+    offsetX: number;
+    offsetY: number;
+  } | null>(null);
 
   // Zoom Lock state: centroid tracking, per-axis remainder and the coalesced
   // report that goes out at most once per frame.
   const lastCentroid = useRef<{ x: number; y: number; time: number } | null>(null);
-  const lastPointerCount = useRef(0);
   const scrollRemainder = useRef({ x: 0, y: 0 });
   const pendingScroll = useRef({ x: 0, y: 0 });
   const scrollFrame = useRef<number | null>(null);
@@ -165,138 +161,103 @@ export const useTouchZoom = (
       return true;
     };
 
+    const pointers = activeTouchPointers.current;
+    const distance = () => {
+      const [a, b] = pointers.values();
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+
+    const beginPinch = () => {
+      const center = centroid();
+      const rect = el.getBoundingClientRect();
+      if (!center || !el.clientWidth) return;
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const parent = el.parentElement!.getBoundingClientRect();
+      pinch.current = {
+        distance: Math.max(1, distance()),
+        scale: rect.width / el.clientWidth,
+        centerX: parent.left + parent.width / 2,
+        centerY: parent.top + parent.height / 2,
+        offsetX: center.x - x,
+        offsetY: center.y - y,
+      };
+    };
+
     const onPointerDown = (e: PointerEvent) => {
-      if (e.pointerType !== "touch") return;
-      activeTouchPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      const pointerCount = activeTouchPointers.current.size;
-      let shouldHandleLocalGesture = false;
-
-      if (localZoom) {
-        if (pointerCount === 1) {
-          const now = Date.now();
-          const isInVideo = isPointInVideo(e.clientX, e.clientY);
-          if (!isInVideo) {
-            if (now - lastTapAt.current < 300) {
-              setMobileScale(1);
-              setMobileTx(0);
-              setMobileTy(0);
-            }
-            shouldHandleLocalGesture = true;
-          }
-          lastTapAt.current = now;
-          if (mobileScaleRef.current > 1) {
-            lastPanPoint.current = { x: e.clientX, y: e.clientY };
-            shouldHandleLocalGesture = true;
-          } else {
-            lastPanPoint.current = null;
-          }
-        } else if (pointerCount === 2) {
-          const pts = Array.from(activeTouchPointers.current.values());
-          const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-          initialPinchDistance.current = d;
-          initialPinchScale.current = mobileScaleRef.current;
-          shouldHandleLocalGesture = true;
-        }
-      } else if (localScroll && pointerCount >= 2) {
-        // Zoom Lock: two fingers scroll. A third finger keeps the gesture alive
-        // but restarts the centroid so the report does not jump.
-        if (pointerCount !== lastPointerCount.current) {
-          shouldHandleLocalGesture = startScrollGesture(e);
-        } else {
-          shouldHandleLocalGesture = scrollStartedOnVideo.current;
-        }
-      }
-
-      lastPointerCount.current = pointerCount;
-
-      // A second finger must still reach the video handler: that is where the
-      // first finger's press is released and its pending long press is dropped.
-      // This holds whichever two-finger behaviour is active, pinch or scroll.
-      const multiTouchTakeover = pointerCount >= 2;
-      if (shouldHandleLocalGesture) {
-        e.preventDefault();
-        if (!multiTouchTakeover) e.stopPropagation();
-      }
+      if (e.pointerType !== "touch" || nativeTouch) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size < 2) return;
+      if (!multiTouchActive.current) onMultiTouchStart.current?.();
+      multiTouchActive.current = true;
+      if (localZoom) beginPinch();
+      else startScrollGesture(e);
+      e.preventDefault();
+      e.stopPropagation();
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (e.pointerType !== "touch") return;
-      const prev = activeTouchPointers.current.get(e.pointerId);
-      activeTouchPointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      const pts = Array.from(activeTouchPointers.current.values());
-      let shouldHandleLocalGesture = false;
-
-      if (localZoom) {
-        if (pts.length === 2 && initialPinchDistance.current) {
-          const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-          const factor = d / initialPinchDistance.current;
-          const next = Math.max(1, Math.min(MAX_SCALE, initialPinchScale.current * factor));
-          setMobileScale(next);
-          shouldHandleLocalGesture = true;
-        } else if (pts.length === 1 && mobileScaleRef.current > 1 && lastPanPoint.current && prev) {
-          const dx = e.clientX - lastPanPoint.current.x;
-          const dy = e.clientY - lastPanPoint.current.y;
-          lastPanPoint.current = { x: e.clientX, y: e.clientY };
-          setMobileTx(v => v + dx);
-          setMobileTy(v => v + dy);
-          shouldHandleLocalGesture = true;
-        }
-      } else if (localScroll && pts.length >= 2) {
-        if (pts.length !== lastPointerCount.current) {
-          startScrollGesture(e);
-        } else if (scrollStartedOnVideo.current) {
-          // Only a gesture that began on the video scrolls the host. One that
-          // began on the toolbar or the letterbox belongs to the page.
-          trackScrollGesture(e);
-        }
-        lastPointerCount.current = pts.length;
-        // Keep consuming once the gesture started on the video, so straying over
-        // the toolbar mid-scroll does not hand the movement to the page.
-        shouldHandleLocalGesture = scrollStartedOnVideo.current;
+      if (!pointers.has(e.pointerId)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (!multiTouchActive.current) return;
+      const start = pinch.current;
+      const center = centroid();
+      if (start && center && pointers.size === 2) {
+        // Keep the point under the fingers stationary while scaling, then
+        // translate by their shared movement. Bounds are in viewport pixels.
+        const scale = Math.max(
+          1,
+          Math.min(MAX_SCALE, (start.scale * distance()) / start.distance),
+        );
+        const ratio = scale / start.scale;
+        const bound = (delta: number, size: number) => {
+          const limit = (size * (scale - 1)) / 2;
+          return Math.max(-limit, Math.min(limit, delta));
+        };
+        setMobileScale(scale);
+        setMobileTx(
+          bound(center.x - start.centerX - start.offsetX * ratio, el.clientWidth),
+        );
+        setMobileTy(
+          bound(center.y - start.centerY - start.offsetY * ratio, el.clientHeight),
+        );
+      } else if (localScroll && scrollStartedOnVideo.current) {
+        trackScrollGesture(e);
       }
-
-      if (shouldHandleLocalGesture) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+      e.preventDefault();
+      e.stopPropagation();
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (e.pointerType !== "touch") return;
-      const wasHandlingLocalGesture =
-        localZoom &&
-        (initialPinchDistance.current !== null || mobileScaleRef.current > 1);
-      const wasScrolling = localScroll && scrollStartedOnVideo.current;
-      activeTouchPointers.current.delete(e.pointerId);
-      const pointerCount = activeTouchPointers.current.size;
-      lastPointerCount.current = pointerCount;
-      if (pointerCount < 2) {
-        initialPinchDistance.current = null;
-      }
-      if (pointerCount === 0) {
-        lastPanPoint.current = null;
+      if (!pointers.delete(e.pointerId) || !multiTouchActive.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (pointers.size < 2) {
+        pinch.current = null;
         resetScrollGesture();
-        if (scrollFrame.current !== null) {
-          cancelAnimationFrame(scrollFrame.current);
-          scrollFrame.current = null;
-        }
-        pendingScroll.current = { x: 0, y: 0 };
-      }
-
-      if (wasHandlingLocalGesture || wasScrolling) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
+      } else if (localZoom) beginPinch();
+      else startScrollGesture(e);
+      if (!pointers.size) multiTouchActive.current = false;
     };
 
-    // Capture phase: the video element is a descendant, so its own pointerdown
-    // handler would otherwise run first and see a second finger as the first one
-    // (the pointer map is only updated here). Capturing lets this handler register
-    // every finger before the single-finger arbitration looks at the count.
-    el.addEventListener("pointerdown", onPointerDown, { signal, capture: true });
-    el.addEventListener("pointermove", onPointerMove, { signal });
-    el.addEventListener("pointerup", onPointerUp, { signal });
-    el.addEventListener("pointercancel", onPointerUp, { signal });
+    const cancel = () => {
+      pointers.clear();
+      multiTouchActive.current = false;
+      pinch.current = null;
+      resetScrollGesture();
+      if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
+      scrollFrame.current = null;
+      pendingScroll.current = { x: 0, y: 0 };
+    };
+    window.addEventListener("blur", cancel, { signal });
+    document.addEventListener("visibilitychange", cancel, { signal });
+
+    // Capture before video listeners can turn a two-finger gesture into a click.
+    const capture = { signal, capture: true };
+    el.addEventListener("pointerdown", onPointerDown, capture);
+    el.addEventListener("pointermove", onPointerMove, capture);
+    el.addEventListener("pointerup", onPointerUp, capture);
+    el.addEventListener("pointercancel", onPointerUp, capture);
     // The video surface is an input device, not a document: a native context menu
     // on long press both covers the stream and cancels the pointer stream that
     // the gesture needs to finish its own click.
@@ -305,19 +266,12 @@ export const useTouchZoom = (
 
     return () => {
       abortController.abort();
-      // A queued frame would otherwise fire after unmount and scroll a host that
-      // no longer has a surface to stop it.
-      if (scrollFrame.current !== null) {
-        cancelAnimationFrame(scrollFrame.current);
-        scrollFrame.current = null;
-      }
-      pendingScroll.current = { x: 0, y: 0 };
+      cancel();
     };
-  }, [containerRef, gestureEnabled, localZoom, localScroll]);
+  }, [containerRef, nativeTouch, localZoom, localScroll]);
 
   const resetTransform = () => {
-    initialPinchDistance.current = null;
-    lastPanPoint.current = null;
+    pinch.current = null;
     setMobileScale(1);
     setMobileTx(0);
     setMobileTy(0);
@@ -361,8 +315,7 @@ export const useTouchZoom = (
     mobileScale,
     mobileTx,
     mobileTy,
-    activeTouchPointers,
-    lastPanPoint,
+    onMultiTouchStart,
     resetTransform,
   };
 };
